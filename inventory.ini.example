@@ -1,0 +1,11 @@
+# Copy to inventory.ini and fill in your box.
+#
+# First run: connect as root (fresh VPS has no deploy user yet).
+#   ansible-playbook playbook.yml -u root
+#
+# Every run after that: connect as the deploy user (root login is
+# disabled by the base role once it has provisioned the deploy user).
+#   ansible-playbook playbook.yml -u deploy
+
+[game_server]
+your-vps-ip-or-hostname ansible_port=22

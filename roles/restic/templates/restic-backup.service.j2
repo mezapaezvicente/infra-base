@@ -1,0 +1,15 @@
+[Unit]
+Description=Restic backup of {{ games_root }}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ deploy_user }}
+EnvironmentFile=/etc/restic/restic.env
+ExecStart=/usr/bin/restic backup {{ restic_backup_paths | join(' ') }} --tag scheduled
+ExecStart=/usr/bin/restic forget --tag scheduled \
+  --keep-daily {{ restic_keep_daily }} \
+  --keep-weekly {{ restic_keep_weekly }} \
+  --keep-monthly {{ restic_keep_monthly }} \
+  --prune

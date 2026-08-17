@@ -1,0 +1,20 @@
+---
+# Takes a fresh Ubuntu VPS to hardened. Nothing else.
+#
+# Scope is deliberately finite: deploy user, ssh hardening, firewall,
+# fail2ban, unattended upgrades, docker, restic, and /srv/games. If this
+# starts growing more roles, that's scope creep — game-specific setup
+# belongs in the game-servers repo, not here.
+
+- name: Harden fresh Ubuntu VPS for game server hosting
+  hosts: game_server
+  become: true
+  gather_facts: true
+
+  roles:
+    - base
+    - firewall
+    - fail2ban
+    - docker
+    - games_dir
+    - restic

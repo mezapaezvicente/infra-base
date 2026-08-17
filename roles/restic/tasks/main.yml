@@ -1,0 +1,60 @@
+---
+- name: Install restic
+  ansible.builtin.apt:
+    name: restic
+    state: present
+
+- name: Create /etc/restic
+  ansible.builtin.file:
+    path: /etc/restic
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0750"
+
+- name: Write restic env file
+  ansible.builtin.template:
+    src: restic.env.j2
+    dest: /etc/restic/restic.env
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0600"
+
+- name: Build restic environment for this play
+  ansible.builtin.set_fact:
+    restic_full_env: "{{ restic_env | combine({'RESTIC_REPOSITORY': restic_repository, 'RESTIC_PASSWORD': restic_password}) }}"
+
+- name: Check whether restic repository is already initialized
+  ansible.builtin.command: restic snapshots --latest 1
+  environment: "{{ restic_full_env }}"
+  register: restic_check
+  changed_when: false
+  failed_when: false
+
+- name: Initialize restic repository
+  ansible.builtin.command: restic init
+  environment: "{{ restic_full_env }}"
+  when: restic_check.rc != 0
+
+- name: Install restic backup service unit
+  ansible.builtin.template:
+    src: restic-backup.service.j2
+    dest: /etc/systemd/system/restic-backup.service
+    mode: "0644"
+  notify: reload systemd
+
+- name: Install restic backup timer unit
+  ansible.builtin.template:
+    src: restic-backup.timer.j2
+    dest: /etc/systemd/system/restic-backup.timer
+    mode: "0644"
+  notify: reload systemd
+
+- name: Flush handlers so the timer unit is known before enabling it
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start restic backup timer
+  ansible.builtin.service:
+    name: restic-backup.timer
+    state: started
+    enabled: true

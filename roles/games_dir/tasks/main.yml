@@ -1,0 +1,8 @@
+---
+- name: Create games data root
+  ansible.builtin.file:
+    path: "{{ games_root }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0750"
