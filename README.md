@@ -69,6 +69,36 @@ ansible-playbook playbook.yml -u deploy
 The playbook is idempotent. Re-run it any time you change
 `group_vars/all.yml` — for example, to open a new port for a game.
 
+## Testing
+
+Runs in CI on every push/PR (`.github/workflows/test.yml`) and the same way
+locally:
+
+- `yamllint .` / `ansible-lint` — static checks over the playbook and every
+  role. Config in `.yamllint`/`.ansible-lint`.
+- `molecule test` (needs `pip install ansible-core "molecule[docker]"
+  molecule-plugins[docker]`) — runs the real `playbook.yml` against a
+  disposable, privileged, systemd-capable Docker container (not a real VPS),
+  twice in a row to catch anything that isn't safely re-runnable, then
+  asserts the result in `molecule/default/verify.yml`: deploy user and
+  sudoers, sshd_config's hardening lines and syntax, ufw/fail2ban/docker/
+  restic installed and enabled, `/srv/games` ownership, the restic
+  systemd timer. `restic` is pointed at a local filesystem repo for this
+  (see `molecule/default/group_vars/all.yml`) — no real B2/R2 credentials
+  or network calls needed.
+
+**What Molecule can't fully verify:** ufw's actual packet-level enforcement
+and a live `sshd_config` reload need real netfilter/init capability that's
+unreliable even in a privileged container — `verify.yml` only confirms the
+role produced the *correct config* (rule list present, `sshd -t` passes).
+The real enforcement check stays the manual checklist below, run against a
+real disposable VPS — Molecule replaces "does the playbook even run
+correctly," not "is this box actually secure on the internet."
+
+On Windows, run all of this from WSL2, not native PowerShell — `ansible-core`/
+`molecule` need a Linux-like environment, same as this file's other
+prerequisites already assume.
+
 ## Post-run verification
 
 Do this before you trust the box. Do not skip it.

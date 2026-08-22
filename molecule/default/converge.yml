@@ -1,0 +1,6 @@
+---
+# Deliberately just imports the real playbook — if a role gets added or
+# reordered in playbook.yml, this test picks it up automatically instead of
+# drifting out of sync with a hand-maintained copy of the role list.
+- name: Converge
+  import_playbook: ../../playbook.yml

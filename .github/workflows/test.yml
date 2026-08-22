@@ -1,0 +1,37 @@
+name: test
+
+# infra-base has no CI at all today — deploy/provisioning is a manual
+# `ansible-playbook` run against a real box, but nothing here checks the
+# playbook itself before that.
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ansible-lint yamllint
+      - run: yamllint .
+      - run: ansible-lint
+
+  molecule:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ansible-core "molecule[docker]" molecule-plugins[docker]
+      # Runs playbook.yml against a disposable, systemd-capable, privileged
+      # Docker container — converge, idempotence check, then verify.yml's
+      # assertions. See molecule/default/molecule.yml for what this can't
+      # fully verify (ufw enforcement, a live sshd reload).
+      - run: molecule test
+        env:
+          PY_COLORS: "1"
+          ANSIBLE_FORCE_COLOR: "1"

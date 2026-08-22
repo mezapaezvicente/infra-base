@@ -1,0 +1,41 @@
+---
+# Tests playbook.yml for real against a disposable, systemd-capable Docker
+# container instead of a real VPS. See README.md's Testing section for what
+# this can and can't verify — ufw's packet-level enforcement and a live
+# sshd reload need real netfilter/init capability this can't fully
+# reproduce even privileged; the real gate for those stays the manual
+# checklist in README.md's "Post-run verification", run against a real box.
+dependency:
+  name: galaxy
+  options:
+    requirements-file: ../../requirements.yml
+
+driver:
+  name: docker
+
+platforms:
+  - name: game-server-test
+    image: geerlingguy/docker-ubuntu2204-ansible:latest
+    # geerlingguy's image ships systemd as PID 1 already (its own
+    # ENTRYPOINT) — the point of this specific base image, since the
+    # `docker` role installs Docker Engine itself inside the target and
+    # several other roles enable/start real systemd services.
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /run/lock
+    groups:
+      - game_server
+
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible

@@ -1,0 +1,14 @@
+---
+exclude_paths:
+  - .cache/
+  - molecule/default/molecule.yml
+
+skip_list:
+  # This repo intentionally keeps some `command` tasks over a dedicated
+  # module (restic has no Ansible module; `sshd -t`/`ufw status` are
+  # verification, not state-changing) — see each task's own comment.
+  - no-changed-when
+  - command-instead-of-module
+
+warn_list:
+  - yaml[line-length]

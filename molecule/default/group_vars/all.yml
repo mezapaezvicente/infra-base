@@ -1,0 +1,35 @@
+---
+# Test-only values for the Molecule scenario. Mirrors
+# group_vars/all.yml.example's shape but with a local restic backend
+# (no real B2/R2 credentials or network calls needed to test the
+# install/init/systemd-timer logic) and a throwaway SSH key.
+
+deploy_user: deploy
+deploy_user_ssh_public_keys:
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQDEADBEEFCAFEBABE0123456789abcdefghijk molecule-test-key"
+
+ssh_port: 22
+
+ufw_allowed_ports:
+  - { port: 22, proto: tcp }
+
+fail2ban_ssh_maxretry: 5
+fail2ban_ssh_bantime: 3600
+fail2ban_ssh_findtime: 600
+
+games_root: /srv/games
+
+# Local filesystem repo, not Backblaze B2/Cloudflare R2 — restic accepts a
+# bare path as a local repository, so this exercises the real
+# install/init/backup-unit logic without touching real object storage.
+restic_repository: "/tmp/restic-test-repo"
+restic_password: "molecule-test-passphrase"
+restic_env: {}
+
+restic_backup_paths:
+  - "{{ games_root }}"
+
+restic_backup_on_calendar: "03:30"
+restic_keep_daily: 14
+restic_keep_weekly: 8
+restic_keep_monthly: 6

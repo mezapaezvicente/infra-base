@@ -1,0 +1,21 @@
+---
+# A real fresh Ubuntu VPS ships openssh-server and its systemd service
+# already running (that's why playbook.yml's `base` role only edits
+# sshd_config, never installs sshd). The plain Docker test image doesn't
+# have that, so recreate it here rather than in converge.yml, to keep
+# converge.yml an exact match of the real playbook.
+- name: Prepare
+  hosts: all
+  become: true
+  tasks:
+    - name: Install openssh-server
+      ansible.builtin.apt:
+        name: openssh-server
+        state: present
+        update_cache: true
+
+    - name: Start and enable ssh
+      ansible.builtin.service:
+        name: ssh
+        state: started
+        enabled: true

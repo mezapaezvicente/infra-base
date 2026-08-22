@@ -1,0 +1,7 @@
+# Force LF regardless of the checkout platform's core.autocrlf. A
+# CRLF-mangled restic.env.j2 or systemd unit template renders wrong on the
+# real Linux box even though it looks fine in a Windows editor.
+*.yml text eol=lf
+*.yaml text eol=lf
+*.j2 text eol=lf
+*.cfg text eol=lf
