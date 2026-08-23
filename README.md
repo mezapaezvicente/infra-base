@@ -184,12 +184,48 @@ Molecule replaces *"does the playbook run correctly and idempotently"*. It
 does not replace *"is this box secure on the internet"* — that stays the
 manual checklist below, run against a real VPS. Do both.
 
-### A note on speed
+### Running from the WSL filesystem
 
-Running `ansible-lint`/`molecule` against a repo on `/mnt/c/...` is slow —
-WSL's Windows filesystem bridge is poor at the many-small-files access these
-tools do. If it becomes annoying, clone this repo inside the WSL filesystem
-(`~/infra-base`) and work there instead.
+**Don't run Molecule against `/mnt/c/...`.** Two separate reasons, both
+measured on this repo:
+
+1. **It's slow.** `ansible-lint` took 2+ minutes against `/mnt/c/...` and 29
+   seconds against a copy under `~`. Same repo, same command. Molecule is
+   worse — many more file operations.
+2. **`ansible.cfg` is silently ignored there.** `/mnt/c` is world-writable
+   under DrvFs, so Ansible prints *"Ansible is being run in a world writable
+   directory ..., ignoring it as an ansible.cfg source"* and reports
+   `config file = None`. This repo's `ansible.cfg` never loads.
+
+So make a throwaway clone inside WSL, run there, and merge back:
+
+```bash
+# 1. clone into the WSL filesystem (from the Windows checkout)
+git clone /mnt/c/Users/mezap/coding/server/infra-base ~/infra-base
+cd ~/infra-base
+git config user.name "Your Name"          # WSL git may have no identity
+git config user.email "you@example.com"   # use the same as your other commits
+
+# 2. run whatever you came for
+source ~/.venvs/ansible/bin/activate
+yamllint . && ansible-lint
+molecule test
+
+# 3. commit there, then merge back into the Windows checkout
+git commit -am "..."
+cd /mnt/c/Users/mezap/coding/server/infra-base
+git fetch ~/infra-base main && git merge --ff-only FETCH_HEAD
+
+# 4. delete the clone when you're done
+rm -rf ~/infra-base
+```
+
+**Delete the clone when you're finished** (step 4). Two clones of the same
+repo that don't sync automatically is a trap: edit the Windows one, run
+Molecule in the WSL one, and you're testing stale code with nothing telling
+you so. Re-cloning takes seconds; a silent stale test run costs an
+afternoon. `todo.md` section 8 has a note about scripting steps 1–4 if this
+ever becomes frequent enough to be worth automating.
 
 ## Post-run verification
 
@@ -253,3 +289,22 @@ mode `0600`. This file is the shared contract with the `game-servers` repo:
 on-demand per-game backup and restore. If you change the repository or
 credentials, re-run this playbook — don't hand-edit the file on the box, it
 will be overwritten on the next run anyway.
+
+**Format rule: bare `KEY="value"` lines, never `export KEY="value"`.** The
+file has two consumers with incompatible tastes, and this is the only format
+both accept:
+
+- `restic-backup.service` reads it with systemd's `EnvironmentFile=`, which
+  does **not** understand `export`. It parses `export FOO=bar` as a variable
+  literally named `export FOO`, rejects it as an invalid name, and starts
+  the unit with no repository and no password — a daily backup that runs and
+  silently does nothing. (This was a real bug, fixed 2026-08-22.)
+- `backup.sh`/`restore.sh` `source` it from bash, where a bare assignment is
+  shell-local and wouldn't reach the `restic` child process. They compensate
+  with `set -a` / `set +a` around the `source`.
+
+Double quotes are fine — systemd and bash both strip them. If you ever change
+one side of this, change the other in the same commit.
+`molecule/default/verify.yml` runs `restic-backup.service` for real and
+asserts a snapshot appears, so breaking it fails the test suite rather than
+the next production backup.
