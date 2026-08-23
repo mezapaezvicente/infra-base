@@ -71,33 +71,90 @@ The playbook is idempotent. Re-run it any time you change
 
 ## Testing
 
-Runs in CI on every push/PR (`.github/workflows/test.yml`) and the same way
-locally:
+Two layers, both in CI on every push/PR (`.github/workflows/test.yml`):
+static linting, and running the real playbook against a disposable
+container instead of a real VPS.
 
-- `yamllint .` / `ansible-lint` — static checks over the playbook and every
-  role. Config in `.yamllint`/`.ansible-lint`.
-- `molecule test` (needs `pip install ansible-core "molecule[docker]"
-  molecule-plugins[docker]`) — runs the real `playbook.yml` against a
-  disposable, privileged, systemd-capable Docker container (not a real VPS),
-  twice in a row to catch anything that isn't safely re-runnable, then
-  asserts the result in `molecule/default/verify.yml`: deploy user and
-  sudoers, sshd_config's hardening lines and syntax, ufw/fail2ban/docker/
-  restic installed and enabled, `/srv/games` ownership, the restic
-  systemd timer. `restic` is pointed at a local filesystem repo for this
-  (see `molecule/default/group_vars/all.yml`) — no real B2/R2 credentials
-  or network calls needed.
+**On Windows, run these from WSL2, not PowerShell.** `ansible-core` and
+`molecule` need a Linux environment, same as this file's other prerequisites
+already assume.
 
-**What Molecule can't fully verify:** ufw's actual packet-level enforcement
-and a live `sshd_config` reload need real netfilter/init capability that's
-unreliable even in a privileged container — `verify.yml` only confirms the
-role produced the *correct config* (rule list present, `sshd -t` passes).
-The real enforcement check stays the manual checklist below, run against a
-real disposable VPS — Molecule replaces "does the playbook even run
-correctly," not "is this box actually secure on the internet."
+### One-time setup
 
-On Windows, run all of this from WSL2, not native PowerShell — `ansible-core`/
-`molecule` need a Linux-like environment, same as this file's other
-prerequisites already assume.
+Ubuntu 24.04+ blocks `pip install` outside a virtualenv (PEP 668), so use a
+venv in your home directory. Never `sudo pip install`:
+
+```bash
+sudo apt install -y python3-venv          # system package, sudo is correct here
+python3 -m venv ~/.venvs/ansible          # your homedir, NO sudo
+~/.venvs/ansible/bin/pip install ansible-core "molecule[docker]" \
+    molecule-plugins[docker] ansible-lint yamllint
+
+source ~/.venvs/ansible/bin/activate      # per-shell, or use full paths
+```
+
+Molecule also needs a reachable Docker daemon. On Windows that means
+enabling Docker Desktop → Settings → Resources → WSL Integration for your
+Ubuntu distro.
+
+### Linting (fast, no Docker)
+
+```bash
+yamllint .
+ansible-lint
+```
+
+Config lives in `.yamllint` and `.ansible-lint`. Both ignore `.ansible/`
+and `collections/`, which is where Galaxy collections get downloaded on
+first run.
+
+### Molecule (slow, needs Docker)
+
+```bash
+molecule test
+```
+
+Creates a privileged, systemd-capable Ubuntu container, runs the real
+`playbook.yml` against it **twice** (the second run must report zero
+changes — that's the idempotence check, and it matters because this
+playbook is designed to be re-run whenever `group_vars/all.yml` changes),
+then runs `molecule/default/verify.yml`, which asserts:
+
+- deploy user exists, has valid passwordless sudo, has the SSH key installed
+- `sshd_config` has all five hardening lines and passes `sshd -t`
+- ufw is active with the configured port allowed
+- fail2ban, docker, and the docker compose plugin are installed and running
+- deploy user is in the `docker` group
+- `/srv/games` exists, owned by deploy, mode 0750
+- restic is installed, `/etc/restic/restic.env` is mode 0600, the repository
+  is initialized, and both systemd units are installed with the timer enabled
+
+`restic` points at a local filesystem repo for tests
+(`molecule/default/group_vars/all.yml`), so no real B2/R2 credentials or
+network calls are involved.
+
+Useful while iterating: `molecule converge` (run the playbook, leave the
+container up), `molecule login` (shell into it), `molecule verify` (re-run
+assertions only), `molecule destroy`.
+
+### What Molecule does not prove
+
+ufw's actual packet-level enforcement and a live `sshd_config` reload need
+real netfilter and init behavior that isn't reliable even in a privileged
+container. `verify.yml` confirms the roles produced the **correct config**
+— the rules are present, `sshd -t` passes — not that the box is actually
+sealed on a network.
+
+Molecule replaces *"does the playbook run correctly and idempotently"*. It
+does not replace *"is this box secure on the internet"* — that stays the
+manual checklist below, run against a real VPS. Do both.
+
+### A note on speed
+
+Running `ansible-lint`/`molecule` against a repo on `/mnt/c/...` is slow —
+WSL's Windows filesystem bridge is poor at the many-small-files access these
+tools do. If it becomes annoying, clone this repo inside the WSL filesystem
+(`~/infra-base`) and work there instead.
 
 ## Post-run verification
 

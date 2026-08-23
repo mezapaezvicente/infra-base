@@ -11,19 +11,19 @@
     deploy_user: deploy
     games_root: /srv/games
   tasks:
-    - name: Deploy user exists
+    - name: Check deploy user exists
       ansible.builtin.command: id "{{ deploy_user }}"
       changed_when: false
 
-    - name: Deploy user has passwordless sudo
+    - name: Check deploy user has passwordless sudo
       ansible.builtin.command: visudo -cf /etc/sudoers.d/{{ deploy_user }}
       changed_when: false
 
-    - name: Deploy user's authorized_keys contains the test key
+    - name: Check deploy user's authorized_keys contains the test key
       ansible.builtin.command: grep -q molecule-test-key /home/{{ deploy_user }}/.ssh/authorized_keys
       changed_when: false
 
-    - name: sshd_config has the expected hardening lines
+    - name: Check sshd_config has the expected hardening lines
       ansible.builtin.command: grep -qE '{{ item }}' /etc/ssh/sshd_config
       changed_when: false
       loop:
@@ -33,45 +33,45 @@
         - '^KbdInteractiveAuthentication no'
         - '^UsePAM yes'
 
-    - name: sshd_config is syntactically valid
+    - name: Check sshd_config is syntactically valid
       ansible.builtin.command: sshd -t
       changed_when: false
 
-    - name: ufw is installed and enabled
+    - name: Check ufw is installed and enabled
       ansible.builtin.command: ufw status verbose
       register: ufw_status
       changed_when: false
       failed_when: "'Status: active' not in ufw_status.stdout"
 
-    - name: ufw allows the configured port
+    - name: Check ufw allows the configured port
       ansible.builtin.command: ufw status
       register: ufw_rules
       changed_when: false
       failed_when: "'22' not in ufw_rules.stdout"
 
-    - name: fail2ban is installed with the sshd jail configured
+    - name: Check fail2ban is installed with the sshd jail configured
       ansible.builtin.command: grep -q 'enabled = true' /etc/fail2ban/jail.local
       changed_when: false
 
-    - name: fail2ban service is active
+    - name: Check fail2ban service is active
       ansible.builtin.command: systemctl is-active fail2ban
       changed_when: false
 
-    - name: docker is installed and the daemon is active
+    - name: Check docker is installed and the daemon is active
       ansible.builtin.command: systemctl is-active docker
       changed_when: false
 
-    - name: docker compose plugin is available
+    - name: Check docker compose plugin is available
       ansible.builtin.command: docker compose version
       changed_when: false
 
-    - name: deploy user is in the docker group
+    - name: Check deploy user is in the docker group
       ansible.builtin.command: id -nG "{{ deploy_user }}"
       register: deploy_groups
       changed_when: false
       failed_when: "'docker' not in deploy_groups.stdout"
 
-    - name: games_root exists, owned by deploy, mode 0750
+    - name: Check games_root exists, owned by deploy, mode 0750
       ansible.builtin.stat:
         path: "{{ games_root }}"
       register: games_root_stat
@@ -80,11 +80,11 @@
         games_root_stat.stat.pw_name != deploy_user or
         games_root_stat.stat.mode != '0750'
 
-    - name: restic is installed
+    - name: Check restic is installed
       ansible.builtin.command: restic version
       changed_when: false
 
-    - name: restic env file has the right permissions
+    - name: Check restic env file has the right permissions
       ansible.builtin.stat:
         path: /etc/restic/restic.env
       register: restic_env_stat
@@ -92,14 +92,14 @@
         not restic_env_stat.stat.exists or
         restic_env_stat.stat.mode != '0600'
 
-    - name: restic repository is initialized and reachable
+    - name: Check restic repository is initialized and reachable
       ansible.builtin.command: restic snapshots
       environment:
         RESTIC_REPOSITORY: /tmp/restic-test-repo
         RESTIC_PASSWORD: molecule-test-passphrase
       changed_when: false
 
-    - name: restic-backup systemd units are installed
+    - name: Check restic-backup systemd units are installed
       ansible.builtin.stat:
         path: "/etc/systemd/system/{{ item }}"
       loop:
@@ -108,6 +108,6 @@
       register: restic_units
       failed_when: not restic_units.stat.exists
 
-    - name: restic-backup.timer is enabled
+    - name: Check restic-backup.timer is enabled
       ansible.builtin.command: systemctl is-enabled restic-backup.timer
       changed_when: false

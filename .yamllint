@@ -1,6 +1,13 @@
 ---
 extends: default
 
+# Galaxy collections that ansible-lint/molecule download into the repo dir
+# on first run — third-party YAML, not ours to lint.
+ignore: |
+  .ansible/
+  collections/
+  .cache/
+
 rules:
   line-length:
     max: 120
@@ -9,3 +16,19 @@ rules:
     min-spaces-inside: 0
     max-spaces-inside: 1
   comments-indentation: disable
+  # GitHub Actions' `on:` key is YAML 1.1 truthy, so the default rule flags
+  # every workflow file. Values still get checked; only keys are exempt.
+  truthy:
+    check-keys: false
+  # Workflow files conventionally omit the `---` start marker; Ansible
+  # files in this repo all have it.
+  document-start:
+    level: warning
+  # The three settings below are required by ansible-lint — it refuses to
+  # use a yamllint config that disagrees with them and disables its --fix
+  # mode. Don't relax these without checking `ansible-lint` still runs.
+  comments:
+    min-spaces-from-content: 1
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true

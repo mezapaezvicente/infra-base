@@ -1,3 +1,4 @@
+---
 name: test
 
 # infra-base has no CI at all today — deploy/provisioning is a manual

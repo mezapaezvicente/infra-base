@@ -22,7 +22,9 @@
 
 - name: Build restic environment for this play
   ansible.builtin.set_fact:
-    restic_full_env: "{{ restic_env | combine({'RESTIC_REPOSITORY': restic_repository, 'RESTIC_PASSWORD': restic_password}) }}"
+    restic_full_env: >-
+      {{ restic_env | combine({'RESTIC_REPOSITORY': restic_repository,
+                               'RESTIC_PASSWORD': restic_password}) }}
 
 - name: Check whether restic repository is already initialized
   ansible.builtin.command: restic snapshots --latest 1
@@ -41,14 +43,14 @@
     src: restic-backup.service.j2
     dest: /etc/systemd/system/restic-backup.service
     mode: "0644"
-  notify: reload systemd
+  notify: Reload systemd
 
 - name: Install restic backup timer unit
   ansible.builtin.template:
     src: restic-backup.timer.j2
     dest: /etc/systemd/system/restic-backup.timer
     mode: "0644"
-  notify: reload systemd
+  notify: Reload systemd
 
 - name: Flush handlers so the timer unit is known before enabling it
   ansible.builtin.meta: flush_handlers

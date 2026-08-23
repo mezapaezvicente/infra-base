@@ -1,3 +1,11 @@
 inventory.ini
 group_vars/all.yml
 *.retry
+
+# Galaxy collections that ansible-lint/molecule download into the repo dir
+# on first run (requirements.yml is the committed source of truth for them).
+.ansible/
+collections/
+
+# ansible-lint's own cache
+.cache/
