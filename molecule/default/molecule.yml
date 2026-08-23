@@ -8,7 +8,17 @@
 dependency:
   name: galaxy
   options:
-    requirements-file: ../../requirements.yml
+    # Must be absolute. Molecule resolves a relative requirements-file
+    # against the process cwd, not the scenario directory, so a relative
+    # path here makes the whole dependency step silently no-op with a
+    # "Missing ansible-galaxy requirements file" warning.
+    requirements-file: ${MOLECULE_PROJECT_DIRECTORY}/requirements.yml
+    # Same file for the roles installer. requirements.yml declares only
+    # collections, so `ansible-galaxy role install` exits 0 with "Skipping
+    # install" — but without this it looks for a nonexistent
+    # molecule/default/requirements.yml and reports the scenario as
+    # "1 missing files", which reads like a failure in the recap.
+    role-file: ${MOLECULE_PROJECT_DIRECTORY}/requirements.yml
 
 driver:
   name: docker
@@ -16,14 +26,22 @@ driver:
 platforms:
   - name: game-server-test
     image: geerlingguy/docker-ubuntu2204-ansible:latest
-    # geerlingguy's image ships systemd as PID 1 already (its own
-    # ENTRYPOINT) — the point of this specific base image, since the
-    # `docker` role installs Docker Engine itself inside the target and
-    # several other roles enable/start real systemd services.
+    # The image already ships python3/sudo/rsync and systemd as its CMD,
+    # so skip Molecule's generic "make it Ansible-compatible" rebuild layer.
+    pre_build_image: true
+    # Critical. Molecule's docker driver otherwise replaces the image CMD
+    # with `bash -c "while true; do sleep 10000; done"`, which makes bash
+    # PID 1 instead of systemd. Every systemctl task in the playbook then
+    # fails against a dead D-Bus.
+    override_command: false
     privileged: true
     cgroupns_mode: host
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      # Anonymous volume so the `docker` role's Docker-in-Docker daemon
+      # gets a real filesystem for its storage driver instead of the
+      # container's own overlayfs, which overlay2 refuses to stack on.
+      - /var/lib/docker
     tmpfs:
       - /run
       - /run/lock
@@ -32,10 +50,15 @@ platforms:
 
 provisioner:
   name: ansible
-  playbooks:
-    prepare: prepare.yml
-    converge: converge.yml
-    verify: verify.yml
+  inventory:
+    links:
+      # Molecule only populates the ephemeral inventory's group_vars from
+      # this links map or from provisioner.inventory.group_vars — a bare
+      # molecule/default/group_vars/ directory is never auto-discovered.
+      # Ansible's own playbook-adjacent lookup does not cover it either,
+      # because converge.yml imports ../../playbook.yml, which moves the
+      # play basedir to the repo root.
+      group_vars: group_vars
 
 verifier:
   name: ansible

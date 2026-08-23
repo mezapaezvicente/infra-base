@@ -26,8 +26,15 @@
       {{ restic_env | combine({'RESTIC_REPOSITORY': restic_repository,
                                'RESTIC_PASSWORD': restic_password}) }}
 
+# Both of these run as the deploy user, not root: restic-backup.service
+# runs as User={{ deploy_user }}, so the repository must be created by the
+# same account that will later write to it. Makes no difference for a
+# B2/R2 backend, but a local-filesystem repository initialized by root is
+# unwritable by the scheduled backup.
 - name: Check whether restic repository is already initialized
   ansible.builtin.command: restic snapshots --latest 1
+  become: true
+  become_user: "{{ deploy_user }}"
   environment: "{{ restic_full_env }}"
   register: restic_check
   changed_when: false
@@ -35,8 +42,11 @@
 
 - name: Initialize restic repository
   ansible.builtin.command: restic init
+  become: true
+  become_user: "{{ deploy_user }}"
   environment: "{{ restic_full_env }}"
   when: restic_check.rc != 0
+  changed_when: true
 
 - name: Install restic backup service unit
   ansible.builtin.template:

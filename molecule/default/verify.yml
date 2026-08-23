@@ -111,3 +111,32 @@
     - name: Check restic-backup.timer is enabled
       ansible.builtin.command: systemctl is-enabled restic-backup.timer
       changed_when: false
+
+    # Actually run the unit rather than only asserting it exists. This is
+    # the only thing that proves /etc/restic/restic.env is readable *by
+    # systemd* — an `export FOO=bar` line parses fine for `source` but
+    # systemd rejects it as an invalid variable name, which would leave a
+    # real box with a daily backup that silently does nothing.
+    - name: Run the restic backup unit once
+      ansible.builtin.systemd_service:
+        name: restic-backup.service
+        state: started
+      register: restic_run
+      failed_when: false
+
+    - name: Check the restic backup unit succeeded
+      ansible.builtin.command: systemctl show -p Result --value restic-backup.service
+      register: restic_result
+      changed_when: false
+      failed_when: restic_result.stdout != "success"
+
+    - name: Check the backup actually produced a snapshot
+      ansible.builtin.command: restic snapshots --tag scheduled --json
+      become: true
+      become_user: "{{ deploy_user }}"
+      environment:
+        RESTIC_REPOSITORY: /tmp/restic-test-repo
+        RESTIC_PASSWORD: molecule-test-passphrase
+      register: restic_snapshots
+      changed_when: false
+      failed_when: (restic_snapshots.stdout | from_json | length) < 1

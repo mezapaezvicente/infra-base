@@ -81,7 +81,8 @@ already assume.
 
 ### One-time setup
 
-Ubuntu 24.04+ blocks `pip install` outside a virtualenv (PEP 668), so use a
+Ubuntu 24.04+ blocks `pip install` outside a virtualenv (PEP 668) — including
+`pip install --user`, and `python3 -m ensurepip` is unavailable as well. Use a
 venv in your home directory. Never `sudo pip install`:
 
 ```bash
@@ -128,6 +129,12 @@ then runs `molecule/default/verify.yml`, which asserts:
 - `/srv/games` exists, owned by deploy, mode 0750
 - restic is installed, `/etc/restic/restic.env` is mode 0600, the repository
   is initialized, and both systemd units are installed with the timer enabled
+- `restic-backup.service` **actually runs to completion** and produces a
+  snapshot. This is deliberately an execution check, not a file check: it is
+  the only thing that proves systemd can read `/etc/restic/restic.env`. An
+  `export FOO=bar` line in that file sources fine in bash but systemd rejects
+  it as an invalid variable name, which would leave a real box running a daily
+  backup that silently does nothing (see `roles/restic/templates/restic.env.j2`)
 
 `restic` points at a local filesystem repo for tests
 (`molecule/default/group_vars/all.yml`), so no real B2/R2 credentials or
@@ -136,6 +143,34 @@ network calls are involved.
 Useful while iterating: `molecule converge` (run the playbook, leave the
 container up), `molecule login` (shell into it), `molecule verify` (re-run
 assertions only), `molecule destroy`.
+
+**No role is skipped** — all six (`base`, `firewall`, `fail2ban`, `docker`,
+`games_dir`, `restic`) run against the container, including Docker-in-Docker
+and a real `ufw enable`, and the idempotence pass reports zero changes.
+
+A clean run still ends with `missing=3` in the scenario recap. That is
+expected: `cleanup.yml` and `side_effect.yml` are optional Molecule steps this
+scenario has no need for. The exit code is 0. They are left in the sequence
+rather than trimmed out of `test_sequence`, so that adding either playbook
+later makes it run automatically instead of being silently ignored.
+
+Three settings in `molecule/default/molecule.yml` are load-bearing and easy to
+delete by accident:
+
+- `override_command: false` — without it Molecule replaces the image's
+  `/lib/systemd/systemd` CMD with a sleep loop, bash becomes PID 1, and every
+  `systemctl` task in the playbook fails against a dead D-Bus.
+- `provisioner.inventory.links.group_vars` — a bare
+  `molecule/default/group_vars/` directory is **not** auto-discovered, and
+  because `converge.yml` imports `../../playbook.yml` the play basedir moves to
+  the repo root, so Ansible would look in the gitignored `group_vars/all.yml`
+  instead. Without the link, converge dies on undefined `deploy_user`; worse,
+  on a box that does have a real `group_vars/all.yml`, the test would silently
+  run against **live B2/R2 credentials**.
+- the absolute `requirements-file` / `role-file` paths — Molecule resolves a
+  relative value against the process working directory, not the scenario
+  directory, so `../../requirements.yml` makes the dependency step quietly
+  no-op.
 
 ### What Molecule does not prove
 
