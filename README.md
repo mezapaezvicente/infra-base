@@ -35,6 +35,30 @@ yourself adding a role for something game-specific, that belongs in the
 - An object storage bucket for backups (Backblaze B2 or Cloudflare R2) and
   its credentials
 
+### SSH bootstrap, on Windows
+
+Ansible runs inside WSL, which has its own home directory and typically no
+`~/.ssh` at all on a fresh distro. Three things bite in order:
+
+1. **A key on `/mnt/c` is unusable.** DrvFs reports mode `0777`, and SSH
+   refuses a world-readable private key. Copy it into the WSL filesystem:
+
+   ```bash
+   mkdir -p ~/.ssh && chmod 700 ~/.ssh
+   cp /mnt/c/Users/<you>/.ssh/id_ed25519* ~/.ssh/
+   chmod 600 ~/.ssh/id_ed25519
+   ```
+
+2. **The box needs your public key before Ansible can connect.** A fresh VPS
+   is usually password-auth only. `ssh-copy-id -i ~/.ssh/id_ed25519.pub
+   root@<host>` — then confirm `ssh root@<host> whoami` succeeds with no
+   password prompt. There is no `--ask-pass` path here worth taking.
+
+3. **`ansible.cfg` sets `host_key_checking = True`**, so an unknown host key
+   fails the play on connect rather than prompting. SSH to the box once
+   **from WSL** (step 2 does this) so the key lands in WSL's `known_hosts`,
+   not just Windows'.
+
 ## Setup
 
 ```bash
@@ -48,15 +72,76 @@ cp group_vars/all.yml.example group_vars/all.yml
 ```
 
 `inventory.ini` and `group_vars/all.yml` are gitignored. They contain your
-host and your secrets. Never commit them.
+host and your secrets. Never commit them. Two consequences worth knowing
+before they surprise you: they do **not** come along with a `git clone` (see
+"Running from the WSL filesystem" below), and `group_vars/all.yml` holds the
+only copy of your restic password — put it in a password manager the moment
+you fill it in. Lose it and the laptop together and every snapshot in the
+bucket is undecryptable, with no recovery path.
+
+### Backblaze B2 specifics
+
+The restic docs assume you know the backend; these are the parts that
+actually cost people time. If you're coming from AWS S3:
+
+| S3 | B2 | Goes in |
+|---|---|---|
+| `AWS_ACCESS_KEY_ID` | **keyID** | `B2_ACCOUNT_ID` |
+| `AWS_SECRET_ACCESS_KEY` | **applicationKey** | `B2_ACCOUNT_KEY` |
+| `s3://bucket/path` | `b2:bucket:path` | `restic_repository` |
+
+- **`B2_ACCOUNT_ID` wants the keyID, not your account ID.** Legacy naming.
+  Never use the Master Application Key — it can't be scoped to a bucket.
+- **The applicationKey is shown exactly once**, at creation. There is no way
+  to retrieve it later, only to issue a new key.
+- Create the key scoped to the one bucket, **Read and Write**, and tick
+  "Allow List All Bucket Names" — restic's b2 backend resolves the bucket
+  name to an ID at startup and errors confusingly without it.
+- **Object Lock must be off.** With it on, `restic forget --prune` cannot
+  delete anything and the bucket grows forever.
+- **Set the bucket lifecycle to "Keep only the last version of the file."**
+  The default keeps every version; restic's prune only *hides* files under
+  that setting, so you keep paying for data you thought you deleted.
+
+Verify the credentials before the playbook needs them — a `401` here is much
+cheaper to debug than a failure mid-run:
+
+```bash
+curl -s -u "<keyID>:<applicationKey>" \
+  https://api.backblazeb2.com/b2api/v2/b2_authorize_account
+```
+
+Success returns JSON whose `allowed` object names your bucket and lists
+`readFiles`/`writeFiles`/`deleteFiles`/`listFiles`.
 
 ## Running it
+
+Confirm Ansible can reach the box before it changes anything on it:
+
+```bash
+ansible game_server -u root -m ping      # expect SUCCESS => "ping": "pong"
+```
+
+A host-key prompt or failure here means the SSH bootstrap above wasn't done
+from WSL. Fix that first — the playbook cannot run.
 
 First run, the box only has `root`:
 
 ```bash
 ansible-playbook playbook.yml -u root
 ```
+
+**`--check` is of limited use on a fresh box.** A dry run reports errors in
+the `docker` and `restic` roles: their tasks depend on packages and binaries
+that don't exist yet, so check mode has nothing to evaluate against. That's
+expected, not a signal. Read `--check` output for the `base` and `firewall`
+roles and ignore the rest.
+
+If the run fails at **"Initialize restic repository"**, everything before it
+succeeded and the box is fine — that task is near the end, and the playbook
+is idempotent, so fix the credentials and re-run. It's almost always
+`restic_repository` spelling (`b2:BUCKET:path` — colons, not slashes) or a
+bad keyID/applicationKey pair. See the B2 section above.
 
 This creates the `deploy` user and locks SSH down to key-only, non-root, in
 the same run — so you don't get locked out mid-play. From then on, connect
@@ -206,19 +291,36 @@ cd ~/infra-base
 git config user.name "Your Name"          # WSL git may have no identity
 git config user.email "you@example.com"   # use the same as your other commits
 
-# 2. run whatever you came for
+# 2. the gitignored files do NOT come with the clone — copy them in by hand.
+#    Only needed for a real playbook run; Molecule and the linters don't use
+#    them (molecule/default/group_vars/ is linked in separately, deliberately).
+cp /mnt/c/Users/mezap/coding/server/infra-base/inventory.ini .
+cp /mnt/c/Users/mezap/coding/server/infra-base/group_vars/all.yml group_vars/
+
+# 3. run whatever you came for
 source ~/.venvs/ansible/bin/activate
 yamllint . && ansible-lint
 molecule test
+ansible-playbook playbook.yml -u root     # or -u deploy after the first run
 
-# 3. commit there, then merge back into the Windows checkout
+# 4. commit there, then merge back into the Windows checkout
 git commit -am "..."
 cd /mnt/c/Users/mezap/coding/server/infra-base
 git fetch ~/infra-base main && git merge --ff-only FETCH_HEAD
 
-# 4. delete the clone when you're done
+# 5. delete the clone when you're done
 rm -rf ~/infra-base
 ```
+
+**Step 2 is not optional and is easy to miss.** `inventory.ini` and
+`group_vars/all.yml` are gitignored, so `git clone` leaves them behind and the
+clone has no host to target and no `deploy_user` defined — converge dies on an
+undefined variable, which reads like a bug in the playbook rather than a
+missing file.
+
+**The Windows checkout is the durable copy of both files.** Edit them there;
+copy into the clone. Step 5 deletes the clone, and anything you only ever
+wrote inside it — including your restic password — goes with it.
 
 **Delete the clone when you're finished** (step 4). Two clones of the same
 repo that don't sync automatically is a trap: edit the Windows one, run
