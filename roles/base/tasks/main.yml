@@ -8,6 +8,16 @@
   ansible.builtin.apt:
     upgrade: safe
 
+# acl is what lets `become_user` hand a temp file to an unprivileged account
+# without making it world-readable. Without it Ansible falls back to creating
+# ~/.ansible/tmp mode 0700 and warns on every root -> deploy task (the restic
+# role does three of them); on some setups it fails outright instead.
+- name: Install base packages
+  ansible.builtin.apt:
+    name:
+      - acl
+    state: present
+
 - name: Create deploy user
   ansible.builtin.user:
     name: "{{ deploy_user }}"
@@ -23,47 +33,167 @@
     mode: "0440"
     validate: "visudo -cf %s"
 
+# In check mode on a fresh box the deploy user does not exist yet (the task
+# above only pretended to create it) and authorized_key hard-fails with
+# "Either user must exist or you must provide full path to key file in check
+# mode" rather than reporting "would change" — which aborts the whole dry run
+# in the first role. Skipping it in check mode keeps --check useful for
+# everything after this point. A real run always executes it.
 - name: Install deploy user SSH public keys
   ansible.posix.authorized_key:
     user: "{{ deploy_user }}"
     key: "{{ item }}"
     state: present
   loop: "{{ deploy_user_ssh_public_keys }}"
+  when: not ansible_check_mode
 
-- name: Set sshd port
+# --- ssh hardening -------------------------------------------------------
+#
+# Everything below this line can lock you out, which is why the deploy user
+# and its keys are installed above it, not after.
+#
+# The hardening itself lives in a 00- snippet under /etc/ssh/sshd_config.d/,
+# see roles/base/templates/00-hardening.conf.j2 for why. The four boolean
+# directives are ALSO written into sshd_config below. That is deliberate
+# belt-and-braces, not leftovers: those are first-match-wins options, so the
+# snippet wins while it exists, and if the snippet is ever deleted by hand
+# the main file still denies root login and password auth instead of
+# reverting to sshd's own defaults.
+#
+# Port is the exception and must live in exactly ONE file. It is a
+# multi-value option: sshd APPENDS subsequent definitions instead of taking
+# the first. With `Port 22` in both places `sshd -T` reported `port 22`
+# twice, and setting ssh_port to anything else would have left sshd
+# listening on both the new port and 22 — the old port still open on the
+# daemon, only hidden by ufw. So the drop-in owns the port and the task
+# below strips any active Port line out of sshd_config.
+
+- name: Ensure sshd reads the drop-in directory
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config
-    regexp: '^#?Port\s'
-    line: "Port {{ ssh_port }}"
-  notify: Restart sshd
+    regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf'
+    line: "Include /etc/ssh/sshd_config.d/*.conf"
+    insertbefore: BOF
+    validate: "/usr/sbin/sshd -t -f %s"
+  notify: Restart ssh
+
+- name: Install SSH hardening drop-in
+  ansible.builtin.template:
+    src: 00-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/00-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "/usr/sbin/sshd -t -f %s"
+  notify: Restart ssh
+
+- name: Remove any active Port line from sshd_config
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^Port\s'
+    state: absent
+  notify: Restart ssh
 
 - name: Disable root login over SSH
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config
     regexp: '^#?PermitRootLogin\s'
     line: "PermitRootLogin no"
-  notify: Restart sshd
+  notify: Restart ssh
 
 - name: Disable SSH password authentication
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config
     regexp: '^#?PasswordAuthentication\s'
     line: "PasswordAuthentication no"
-  notify: Restart sshd
+  notify: Restart ssh
 
 - name: Disable SSH challenge-response authentication
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config
     regexp: '^#?KbdInteractiveAuthentication\s'
     line: "KbdInteractiveAuthentication no"
-  notify: Restart sshd
+  notify: Restart ssh
 
 - name: Disable PAM-based auth fallback
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config
     regexp: '^#?UsePAM\s'
     line: "UsePAM yes"
-  notify: Restart sshd
+  notify: Restart ssh
+
+# Ubuntu 22.10-24.04 socket-activate sshd; 26.04 ships ssh.socket disabled
+# and runs a plain ssh.service. Under socket activation `Port` in sshd_config
+# is ignored entirely, so ssh_port has to be set on the socket unit or the
+# firewall and the listener end up on different ports — a locked box on the
+# next run. Detect rather than assume a release, and ask is-active rather
+# than is-enabled: an enabled-but-inactive socket is not the listener.
+- name: Detect whether sshd is socket-activated
+  ansible.builtin.command: systemctl is-active ssh.socket
+  register: base_ssh_socket_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Record whether sshd is socket-activated
+  ansible.builtin.set_fact:
+    base_ssh_socket_activated: "{{ (base_ssh_socket_state.stdout | default('') | trim) == 'active' }}"
+
+- name: Create ssh.socket drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/ssh.socket.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: base_ssh_socket_activated
+
+- name: Pin ssh.socket to the configured port
+  ansible.builtin.template:
+    src: ssh-socket-port.conf.j2
+    dest: /etc/systemd/system/ssh.socket.d/10-port.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: base_ssh_socket_activated
+  notify: Restart ssh
+
+- name: Flush handlers so sshd is running the new config before it is checked
+  ansible.builtin.meta: flush_handlers
+
+# The whole point of the 00- snippet. `sshd -T` is the only authoritative
+# answer to "what is this daemon actually enforcing" — every task above can
+# report changed while a vendor snippet quietly overrides it, which is
+# exactly the bug this asserts against (see the template header). Cheap, and
+# it fails the run instead of leaving a box that only looks hardened.
+- name: Read effective sshd configuration
+  ansible.builtin.command: sshd -T
+  register: base_sshd_effective
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert SSH hardening is actually in effect
+  ansible.builtin.assert:
+    that:
+      # Equality, not `in`: Port appends, so a second definition anywhere
+      # would leave sshd listening on an extra port that this would miss if
+      # it only checked that the configured one is present.
+      - >-
+        (base_sshd_effective.stdout_lines | select('match', '^port ')
+         | map('regex_replace', '^port ', '') | list | unique)
+        == [ssh_port | string]
+      - "'permitrootlogin no' in base_sshd_effective.stdout_lines"
+      - "'passwordauthentication no' in base_sshd_effective.stdout_lines"
+      - "'kbdinteractiveauthentication no' in base_sshd_effective.stdout_lines"
+    fail_msg: >-
+      sshd effective config does not match group_vars/all.yml. Something in
+      /etc/ssh/sshd_config.d/ is overriding the hardening — look for a
+      snippet that sorts before 00-hardening.conf, and compare
+      `sudo sshd -T` against roles/base/templates/00-hardening.conf.j2.
+    success_msg: "sshd is enforcing key-only, non-root login on port {{ ssh_port }}"
+  when: not ansible_check_mode
+
+# --- unattended upgrades -------------------------------------------------
 
 - name: Install unattended-upgrades
   ansible.builtin.apt:

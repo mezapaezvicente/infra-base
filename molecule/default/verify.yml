@@ -27,11 +27,52 @@
       ansible.builtin.command: grep -qE '{{ item }}' /etc/ssh/sshd_config
       changed_when: false
       loop:
-        - '^Port 22'
         - '^PermitRootLogin no'
         - '^PasswordAuthentication no'
         - '^KbdInteractiveAuthentication no'
         - '^UsePAM yes'
+
+    # Port is deliberately NOT in the list above. It is a multi-value option
+    # that appends, so defining it in both sshd_config and the drop-in makes
+    # sshd listen on two ports rather than the later one losing — which is
+    # why the base role strips it from sshd_config. grep -c exits 1 when it
+    # finds nothing, which is the passing case here.
+    - name: Check sshd_config does not set Port itself
+      ansible.builtin.command: grep -cE '^Port ' /etc/ssh/sshd_config
+      register: sshd_port_lines
+      changed_when: false
+      failed_when: sshd_port_lines.rc == 0
+
+    - name: Check the hardening drop-in is installed
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/00-hardening.conf
+      register: sshd_dropin
+      failed_when: not sshd_dropin.stat.exists
+
+    # The check above and the grep before it both pass on a box that is still
+    # accepting passwords — that is the whole bug found on the first real run.
+    # `sshd -T` is the only assertion here that reflects what the daemon
+    # actually enforces, and prepare.yml deliberately plants the cloud-init
+    # snippet that overrode the hardening, so this fails unless the 00- drop-in
+    # wins on precedence.
+    - name: Check sshd effectively enforces the hardening
+      ansible.builtin.command: sshd -T
+      register: sshd_effective
+      changed_when: false
+
+    - name: Assert the effective sshd config is hardened
+      ansible.builtin.assert:
+        that:
+          # Equality, so a duplicate Port definition anywhere fails this.
+          - >-
+            (sshd_effective.stdout_lines | select('match', '^port ')
+             | map('regex_replace', '^port ', '') | list | unique) == ['22']
+          - "'permitrootlogin no' in sshd_effective.stdout_lines"
+          - "'passwordauthentication no' in sshd_effective.stdout_lines"
+          - "'kbdinteractiveauthentication no' in sshd_effective.stdout_lines"
+        fail_msg: >-
+          A snippet in /etc/ssh/sshd_config.d/ is overriding the hardening.
+          Compare `sshd -T` with roles/base/templates/00-hardening.conf.j2.
 
     - name: Check sshd_config is syntactically valid
       ansible.builtin.command: sshd -t

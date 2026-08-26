@@ -12,7 +12,9 @@ yourself adding a role for something game-specific, that belongs in the
 ## What it does
 
 - Creates a non-root `deploy` user with passwordless sudo and your SSH key(s)
-- Disables SSH password auth and root login (key-only from here on)
+- Disables SSH password auth and root login (key-only from here on), via a
+  drop-in that outranks the cloud image's own sshd snippet, and asserts with
+  `sshd -T` that it actually took effect
 - Installs and enables `ufw`, deny-by-default, with an explicit allowed port
   list from `group_vars/all.yml`
 - Installs and enables `fail2ban` for SSH
@@ -27,8 +29,11 @@ yourself adding a role for something game-specific, that belongs in the
 
 ## Prerequisites
 
-- A fresh Ubuntu 22.04 or 24.04 VPS, reachable over SSH as `root` (or another
-  sudo-capable user)
+- A fresh Ubuntu VPS, reachable over SSH as `root` (or another sudo-capable
+  user). Written against 22.04/24.04; running in production on **Ubuntu 26.04
+  LTS** (Vultr) since 2026-08-26, which is also what Molecule now tests
+  against. Keep those two in step — testing on an older release than you
+  deploy to is what let the sshd drop-in bug below reach a real box.
 - Ansible installed on your machine (`pipx install ansible-core` or
   equivalent)
 - An SSH key pair you control; the public key goes in `group_vars/all.yml`
@@ -131,11 +136,19 @@ First run, the box only has `root`:
 ansible-playbook playbook.yml -u root
 ```
 
-**`--check` is of limited use on a fresh box.** A dry run reports errors in
-the `docker` and `restic` roles: their tasks depend on packages and binaries
-that don't exist yet, so check mode has nothing to evaluate against. That's
-expected, not a signal. Read `--check` output for the `base` and `firewall`
-roles and ignore the rest.
+**`--check` is of limited use on a *fresh* box.** Tasks in the `docker` and
+`restic` roles depend on packages and binaries that don't exist yet, so check
+mode has nothing to evaluate against. That's expected, not a signal.
+
+It used to be worse: the dry run died in the first role at **"Install deploy
+user SSH public keys"** with *"Either user must exist or you must provide
+full path to key file in check mode"* — `authorized_key` can't inspect a user
+that check mode only pretended to create, and it fails hard instead of
+reporting "would change". That task is now skipped under `--check` (a real
+run always executes it), so the dry run gets through the whole play.
+
+Against an **already-provisioned** box `--check` is genuinely useful and
+completes clean — verified 2026-08-26: `ok=43 failed=0`.
 
 If the run fails at **"Initialize restic repository"**, everything before it
 succeeded and the box is fine — that task is near the end, and the playbook
@@ -153,6 +166,58 @@ ansible-playbook playbook.yml -u deploy
 
 The playbook is idempotent. Re-run it any time you change
 `group_vars/all.yml` — for example, to open a new port for a game.
+
+## SSH hardening: where the settings actually live
+
+The four hardening directives and the port are written to
+**`/etc/ssh/sshd_config.d/00-hardening.conf`**, not to `sshd_config`. That is
+load-bearing, and it was learned the expensive way on the first real run.
+
+`/etc/ssh/sshd_config` opens with `Include /etc/ssh/sshd_config.d/*.conf`,
+**sshd takes the first value it finds for each keyword**, and snippets are
+read in lexical order. So a snippet beats the main file, and an
+earlier-sorting snippet beats a later one. Ubuntu cloud images ship
+`/etc/ssh/sshd_config.d/50-cloud-init.conf` containing
+`PasswordAuthentication yes`.
+
+The first production run (2026-08-26) therefore reported `changed` on
+"Disable SSH password authentication" and left the box accepting passwords
+anyway. `sshd -T` — the only authoritative view of what the daemon actually
+enforces — said `passwordauthentication yes` while the play recap said
+`failed=0`. **A green playbook run is not evidence that sshd is hardened.**
+
+Three things now prevent that from recurring:
+
+- `00-` sorts before every vendor snippet, so these values win outright.
+- The play ends the `base` role by running `sshd -T` and **asserting** the
+  effective config matches `group_vars/all.yml`. A future vendor snippet that
+  sorts earlier fails the run instead of silently undoing the hardening.
+- `molecule/default/prepare.yml` deliberately plants the same
+  `50-cloud-init.conf` in the test container, so the scenario reproduces the
+  bug's exact conditions and `verify.yml` fails unless the drop-in wins.
+
+Two related traps, both handled, both worth knowing before you change
+`ssh_port`:
+
+- **`Port` is multi-value — sshd *appends* it rather than taking the first.**
+  Defining it in both `sshd_config` and the drop-in doesn't make one lose,
+  it opens two listeners. (Observed: `sshd -T` printing `port 22` twice.) The
+  drop-in owns the port exclusively; the `base` role strips any active `Port`
+  line out of `sshd_config`, and the assertion compares the *set* of
+  effective ports for equality, not membership.
+- **Socket activation.** On Ubuntu 22.10–24.04 sshd is socket-activated and
+  the listening port comes from `ssh.socket`, not from `Port` in
+  `sshd_config` at all — so changing `ssh_port` there would move the ufw hole
+  while sshd kept listening on 22. The `base` role detects this
+  (`systemctl is-active ssh.socket`) and writes
+  `/etc/systemd/system/ssh.socket.d/10-port.conf` when it applies. Ubuntu
+  26.04 ships `ssh.socket` disabled, so on the current box those tasks skip.
+
+The four boolean directives are *also* still written into `sshd_config` as
+belt-and-braces: they're first-match-wins, so the drop-in wins while it
+exists, and if someone deletes it by hand the main file still denies root
+login and password auth rather than reverting to sshd's defaults. `Port` is
+excluded from that duplication for the appending reason above.
 
 ## Testing
 
@@ -200,14 +265,21 @@ first run.
 molecule test
 ```
 
-Creates a privileged, systemd-capable Ubuntu container, runs the real
+Creates a privileged, systemd-capable **Ubuntu 26.04** container — matching
+the production box's release on purpose, see Prerequisites — runs the real
 `playbook.yml` against it **twice** (the second run must report zero
 changes — that's the idempotence check, and it matters because this
 playbook is designed to be re-run whenever `group_vars/all.yml` changes),
 then runs `molecule/default/verify.yml`, which asserts:
 
 - deploy user exists, has valid passwordless sudo, has the SSH key installed
-- `sshd_config` has all five hardening lines and passes `sshd -t`
+- `sshd_config` has the four hardening lines, sets no `Port` of its own, and
+  passes `sshd -t`
+- **`sshd -T` reports the hardening as actually in effect** — with
+  `prepare.yml` having planted the `50-cloud-init.conf` snippet that beat it
+  on a real box. This is the same class of check as the restic one below:
+  an execution check, not a file check, because the file check passed while
+  the box was still accepting passwords
 - ufw is active with the configured port allowed
 - fail2ban, docker, and the docker compose plugin are installed and running
 - deploy user is in the `docker` group
@@ -245,13 +317,28 @@ delete by accident:
 - `override_command: false` — without it Molecule replaces the image's
   `/lib/systemd/systemd` CMD with a sleep loop, bash becomes PID 1, and every
   `systemctl` task in the playbook fails against a dead D-Bus.
-- `provisioner.inventory.links.group_vars` — a bare
-  `molecule/default/group_vars/` directory is **not** auto-discovered, and
-  because `converge.yml` imports `../../playbook.yml` the play basedir moves to
-  the repo root, so Ansible would look in the gitignored `group_vars/all.yml`
-  instead. Without the link, converge dies on undefined `deploy_user`; worse,
-  on a box that does have a real `group_vars/all.yml`, the test would silently
-  run against **live B2/R2 credentials**.
+- `provisioner.options.extra-vars` — this, and **not** the inventory
+  `links` map, is what makes the scenario use its own values. `converge.yml`
+  imports `../../playbook.yml`, which moves the play basedir to the repo root,
+  so Ansible loads the repo's real gitignored `group_vars/all.yml` — and
+  *playbook* `group_vars` outrank *inventory* `group_vars`. The link alone
+  therefore loses. `--extra-vars` outranks everything, so it wins.
+
+  This file previously claimed the link was sufficient. It was not, and the
+  bill came due on 2026-08-26: a `molecule test` from a clone that had a real
+  `group_vars/all.yml` converged the container **against the production B2
+  repository** — it installed the real SSH key, and "Initialize restic
+  repository" reported `skipping` because the container had reached the live
+  repo and found it already initialized. The verify step failed first by luck,
+  so no container snapshot was written; the next task in line was a real
+  `restic backup` followed by `restic forget --prune` carrying the production
+  retention policy. It only ever looked fine because the WSL clone had no real
+  `group_vars/all.yml` until one was copied in for the production run.
+
+  `converge.yml`'s first play is the seatbelt: it asserts `restic_repository`
+  is a local path and the SSH key is the molecule test key, and aborts the run
+  otherwise. If you change how the scenario gets its variables, that guard is
+  what tells you it broke — keep it.
 - the absolute `requirements-file` / `role-file` paths — Molecule resolves a
   relative value against the process working directory, not the scenario
   directory, so `../../requirements.yml` makes the dependency step quietly
@@ -344,12 +431,27 @@ Do this before you trust the box. Do not skip it.
    If this fails, you still have console access via your VPS provider's
    web console to fix it — don't close that tab until this step passes.
 
-2. **Confirm root login and password auth are actually off:**
+2. **Confirm root login and password auth are actually off.** Two checks,
+   and you need both — the first is what the daemon believes, the second is
+   what it does:
 
    ```bash
+   ssh -p <ssh_port> deploy@<host> \
+     "sudo sshd -T | grep -Ei '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication)'"
+   # expect exactly one `port` line, and all three set to `no`
+
    ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no root@<host>
-   # should be refused
+   ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no deploy@<host>
+   # both should be refused with "Permission denied (publickey)"
    ```
+
+   `sshd -T` is the point of this step, not `grep`ping `sshd_config`. A
+   snippet in `/etc/ssh/sshd_config.d/` can override the main file — see
+   "SSH hardening: where the settings actually live" — and that is exactly
+   how the first production run ended up still accepting passwords with a
+   clean `failed=0` recap. The playbook now asserts this itself at the end
+   of the `base` role, so a run that succeeds has already checked it; this
+   step is the independent confirmation from outside the box.
 
 3. **Scan the public IP from outside the box and confirm only the expected
    ports are open:**

@@ -1,0 +1,29 @@
+# Managed by ansible (infra-base, roles/base). Do not edit by hand.
+#
+# This lives in /etc/ssh/sshd_config.d/ rather than in sshd_config itself,
+# and the filename starts with 00- , both deliberately.
+#
+# /etc/ssh/sshd_config begins with `Include /etc/ssh/sshd_config.d/*.conf`,
+# sshd uses the FIRST value it finds for each keyword, and snippets are read
+# in lexical order. So a snippet beats the main file, and an earlier-sorting
+# snippet beats a later one. Ubuntu cloud images (Vultr, DigitalOcean, ...)
+# ship /etc/ssh/sshd_config.d/50-cloud-init.conf containing
+# `PasswordAuthentication yes`. Editing sshd_config directly therefore
+# reports "changed" and leaves the box on password auth anyway — that is
+# exactly what happened on the first real run, 2026-08-26, and `sshd -T`
+# on the box said `passwordauthentication yes` while the play said ok.
+#
+# 00- sorts before every vendor snippet, so these values win outright.
+# The play asserts this with `sshd -T` after restarting, so a future
+# vendor snippet that sorts earlier still cannot silently undo it.
+#
+# Port is the one directive this file owns EXCLUSIVELY. It is multi-value:
+# sshd appends further definitions rather than taking the first, so a
+# duplicate `Port` in sshd_config does not lose the precedence fight, it
+# adds a second listening port. roles/base strips any active Port line out
+# of sshd_config for that reason.
+Port {{ ssh_port }}
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM yes

@@ -19,3 +19,22 @@
         name: ssh
         state: started
         enabled: true
+
+    # Reproduce what a cloud image actually hands you. Vultr's Ubuntu 26.04
+    # image ships exactly this file, and because sshd takes the FIRST value
+    # for each keyword and reads /etc/ssh/sshd_config.d/*.conf in lexical
+    # order, it silently beat the base role's edits to sshd_config on the
+    # first real run (2026-08-26): every task reported ok/changed and
+    # `sshd -T` on the box still said `passwordauthentication yes`.
+    #
+    # This is not scenery — verify.yml asserts the effective config with
+    # `sshd -T`, so with this file present the test fails unless the 00-
+    # drop-in in roles/base actually wins. Do not delete it to make a test
+    # pass; that is the test.
+    - name: Plant the cloud-init sshd snippet a real VPS image ships
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/50-cloud-init.conf
+        content: "PasswordAuthentication yes\n"
+        owner: root
+        group: root
+        mode: "0644"

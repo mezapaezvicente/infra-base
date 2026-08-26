@@ -25,7 +25,11 @@ driver:
 
 platforms:
   - name: game-server-test
-    image: geerlingguy/docker-ubuntu2204-ansible:latest
+    # Match the production box's release (Ubuntu 26.04 LTS). 22.04 hid two
+    # real bugs for free: it has no /etc/ssh/sshd_config.d/ vendor snippets
+    # to override the hardening, and no socket-activated sshd. Testing on an
+    # older release than you deploy to is worse than not testing that layer.
+    image: geerlingguy/docker-ubuntu2604-ansible:latest
     # The image already ships python3/sudo/rsync and systemd as its CMD,
     # so skip Molecule's generic "make it Ansible-compatible" rebuild layer.
     pre_build_image: true
@@ -50,14 +54,29 @@ platforms:
 
 provisioner:
   name: ansible
+  options:
+    # THIS is what makes the scenario use its own values. It must be
+    # --extra-vars, which outranks every other source.
+    #
+    # The inventory `links` map below is NOT sufficient on its own, despite
+    # what this file used to claim. converge.yml imports ../../playbook.yml,
+    # which moves the play basedir to the repo root, so Ansible loads the
+    # repo's own group_vars/all.yml — and *playbook* group_vars sit ABOVE
+    # *inventory* group_vars in precedence. The link therefore loses to the
+    # real, gitignored file whenever one exists in the checkout.
+    #
+    # It looked fine for as long as it did only because the WSL clone had no
+    # real group_vars/all.yml in it. Once one was copied in for a production
+    # run, `molecule test` converged the container against live B2
+    # credentials (2026-08-26). See converge.yml's guard play, which fails
+    # the run if this ever stops working.
+    extra-vars: "@${MOLECULE_PROJECT_DIRECTORY}/molecule/default/group_vars/all.yml"
   inventory:
     links:
-      # Molecule only populates the ephemeral inventory's group_vars from
-      # this links map or from provisioner.inventory.group_vars — a bare
-      # molecule/default/group_vars/ directory is never auto-discovered.
-      # Ansible's own playbook-adjacent lookup does not cover it either,
-      # because converge.yml imports ../../playbook.yml, which moves the
-      # play basedir to the repo root.
+      # Kept as defence in depth, and because it is what supplies group_vars
+      # to the scenario's own playbooks (prepare/verify), which do not go
+      # through the repo-root import. A bare molecule/default/group_vars/
+      # directory is never auto-discovered without it.
       group_vars: group_vars
 
 verifier:

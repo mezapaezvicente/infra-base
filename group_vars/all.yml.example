@@ -1,3 +1,4 @@
+---
 # Copy to group_vars/all.yml and fill in real values.
 # group_vars/all.yml is gitignored. Never commit it.
 

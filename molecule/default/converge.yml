@@ -1,6 +1,49 @@
 ---
-# Deliberately just imports the real playbook — if a role gets added or
-# reordered in playbook.yml, this test picks it up automatically instead of
-# drifting out of sync with a hand-maintained copy of the role list.
+# Two plays, in this order, and the first one is not optional.
+#
+# The second deliberately just imports the real playbook — if a role gets
+# added or reordered in playbook.yml, this test picks it up automatically
+# instead of drifting out of sync with a hand-maintained copy of the role
+# list. That import is also what makes the guard necessary: it moves the play
+# basedir to the repo root, so Ansible loads the repo's own
+# group_vars/all.yml — the real, gitignored one, with live B2 credentials in
+# it — and *playbook* group_vars outrank *inventory* group_vars, so the
+# scenario's own values lose.
+#
+# That is not theoretical. On 2026-08-26 a `molecule test` from a clone that
+# had a real group_vars/all.yml converged the container against the
+# production B2 repository: it installed the real SSH key, and "Initialize
+# restic repository" reported `skipping` because the container had reached
+# the live repo and found it already initialized. The verify step happened to
+# fail first, so no container snapshot was ever written — but the next task
+# in line was a `restic backup` followed by `restic forget --prune` holding
+# the production retention policy.
+#
+# molecule.yml now passes the scenario's values as --extra-vars, which
+# outrank everything including playbook group_vars. This play is the seatbelt
+# for that: if the mechanism ever breaks again, the run dies here instead of
+# reaching a real credential.
+- name: Guard against converging with production values
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Assert the scenario is using test values and not the real group_vars
+      ansible.builtin.assert:
+        that:
+          - restic_repository is defined
+          - restic_repository is not match('^[a-z0-9]+:')
+          - deploy_user_ssh_public_keys | join(' ') is search('molecule-test-key')
+        fail_msg: >-
+          Molecule is about to converge with values that are not this
+          scenario's. restic_repository={{ restic_repository | default('undefined') }}
+          (a local path is expected; anything with a `backend:` prefix is a
+          real remote). This means molecule/default/group_vars/all.yml is
+          losing to the repo's real group_vars/all.yml — check the
+          `extra-vars` option in molecule/default/molecule.yml. Refusing to
+          run against what may be live credentials.
+        success_msg: >-
+          Scenario values confirmed: local restic repo, molecule test SSH key.
+
 - name: Converge
   import_playbook: ../../playbook.yml

@@ -1,0 +1,14 @@
+# Managed by ansible (infra-base, roles/base). Do not edit by hand.
+#
+# Only written when ssh.socket is actually the active listener. Ubuntu
+# 22.10-24.04 socket-activate sshd: the listening port comes from this unit,
+# NOT from `Port` in sshd_config, so changing ssh_port without this file
+# would move the ufw hole while sshd kept listening on 22 — a locked box on
+# the next run. Ubuntu 26.04 ships ssh.socket disabled (plain ssh.service),
+# where sshd_config's Port is authoritative and this file is never created.
+#
+# The bare `ListenStream=` resets the vendor default (0.0.0.0:22 and [::]:22)
+# before adding ours; without it systemd appends and sshd listens on both.
+[Socket]
+ListenStream=
+ListenStream={{ ssh_port }}

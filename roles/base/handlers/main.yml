@@ -1,5 +1,29 @@
 ---
-- name: Restart sshd
-  ansible.builtin.service:
+# One notify topic ("Restart ssh"), three ordered steps. Handlers run in the
+# order they are DEFINED here, not the order they were notified, which is why
+# the daemon-reload can safely live above the restarts.
+- name: Reload systemd units
+  listen: Restart ssh
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# Only when ssh.socket is the live listener, because only then does the
+# socket unit own the port. Ubuntu's ssh.service sets KillMode=process, so
+# bouncing sshd does not drop already-established sessions — including the
+# one Ansible is running over.
+- name: Restart ssh socket
+  listen: Restart ssh
+  ansible.builtin.systemd_service:
+    name: ssh.socket
+    state: restarted
+  when: base_ssh_socket_activated | default(false)
+
+# Unconditional: this is what makes sshd re-read sshd_config in both modes.
+# The unit has ExecStartPre=/usr/sbin/sshd -t, so a config that would not
+# parse fails the restart and leaves the running daemon alone rather than
+# taking SSH down with it.
+- name: Restart ssh service
+  listen: Restart ssh
+  ansible.builtin.systemd_service:
     name: ssh
     state: restarted
